@@ -16,6 +16,8 @@ from .exporters import (
     create_otlp_config
 )
 from .utils import get_trace_id, get_span_id, create_span_link
+from .interfaces import TraceExporterFactory, MetricExporterFactory, LogExporterFactory
+from .structured_logging import configure_structured_logging
 
 __version__ = "0.1.0"
 __all__ = [
@@ -28,5 +30,9 @@ __all__ = [
     "create_otlp_config",
     "get_trace_id",
     "get_span_id", 
-    "create_span_link"
+    "create_span_link",
+    "TraceExporterFactory",
+    "MetricExporterFactory", 
+    "LogExporterFactory",
+    "configure_structured_logging"
 ]

@@ -1,5 +1,5 @@
 """
-Basic example of using the TelemetryManager.
+Basic example of using the TelemetryManager with structured logging and custom tags.
 """
 
 import time
@@ -14,13 +14,18 @@ def main():
         resource_attributes={
             "environment": "development",
             "team": "platform"
-        }
+        },
+        custom_tags={
+            "application": "demo",
+            "region": "us-west-2"
+        },
+        enable_structured_logging=True
     )
     
     manager.configure_exporters([create_console_config()])
     
-    logger = manager.get_logger()
-    meter = manager.get_meter()
+    logger = manager.get_logger(tags={"component": "main"})
+    meter = manager.get_meter(tags={"component": "metrics"})
     
     request_counter = meter.create_counter(
         name="requests_total",
@@ -35,12 +40,15 @@ def main():
     logger.info("Application started")
     
     for i in range(5):
-        with manager.start_span("process_request") as span:
+        with manager.start_span(
+            "process_request", 
+            tags={"request_id": f"req_{i}", "operation": "demo"}
+        ) as span:
             user_id = f"user_{i}"
             span.set_attribute("user.id", user_id)
             span.set_attribute("request.number", i)
             
-            logger.info(f"Processing request {i} for user {user_id}")
+            logger.info("Processing request", request_id=f"req_{i}", user_id=user_id)
             
             duration = random.uniform(100, 500)
             time.sleep(duration / 1000)  # Convert to seconds
@@ -49,7 +57,7 @@ def main():
             request_duration.record(duration, {"status": "success"})
             
             span.set_attribute("duration_ms", duration)
-            logger.info(f"Request {i} completed in {duration:.2f}ms")
+            logger.info("Request completed", request_id=f"req_{i}", duration_ms=duration)
     
     logger.info("Application finished")
     

@@ -38,7 +38,7 @@ class TestTelemetryManager:
     
     def test_get_logger(self):
         """Test getting a logger instance."""
-        manager = TelemetryManager(service_name="test-service")
+        manager = TelemetryManager(service_name="test-service", enable_structured_logging=False)
         logger = manager.get_logger()
         
         assert isinstance(logger, logging.Logger)
@@ -133,6 +133,78 @@ class TestTelemetryManager:
         assert manager.resource_attributes["deployment.environment"] == "test"
         assert manager.resource_attributes["service.instance.id"] == "instance-123"
         assert manager.resource_attributes["service.name"] == "test-service"
+    
+    def test_custom_tags_initialization(self):
+        """Test custom tags initialization."""
+        custom_tags = {
+            "environment": "production",
+            "region": "us-east-1"
+        }
+        
+        manager = TelemetryManager(
+            service_name="test-service",
+            custom_tags=custom_tags
+        )
+        
+        assert manager.custom_tags["environment"] == "production"
+        assert manager.custom_tags["region"] == "us-east-1"
+        assert manager.resource_attributes["environment"] == "production"
+        assert manager.resource_attributes["region"] == "us-east-1"
+    
+    def test_structured_logging_enabled(self):
+        """Test structured logging is enabled by default."""
+        manager = TelemetryManager(service_name="test-service")
+        assert manager.enable_structured_logging is True
+    
+    def test_structured_logging_disabled(self):
+        """Test structured logging can be disabled."""
+        manager = TelemetryManager(
+            service_name="test-service",
+            enable_structured_logging=False
+        )
+        assert manager.enable_structured_logging is False
+    
+    def test_get_logger_with_tags(self):
+        """Test getting logger with custom tags."""
+        manager = TelemetryManager(
+            service_name="test-service",
+            enable_structured_logging=False
+        )
+        
+        logger = manager.get_logger(tags={"component": "auth"})
+        assert logger is not None
+    
+    def test_get_meter_with_tags(self):
+        """Test getting meter with custom tags."""
+        manager = TelemetryManager(service_name="test-service")
+        manager.configure_exporters([create_console_config()])
+        
+        meter = manager.get_meter(tags={"component": "metrics"})
+        assert meter is not None
+    
+    def test_start_span_with_tags(self):
+        """Test starting span with custom tags."""
+        manager = TelemetryManager(service_name="test-service")
+        manager.configure_exporters([create_console_config()])
+        
+        with manager.start_span("test-span", tags={"operation": "test"}) as span:
+            assert span is not None
+    
+    def test_register_custom_exporter_factories(self):
+        """Test registering custom exporter factories."""
+        manager = TelemetryManager(service_name="test-service")
+        
+        from unittest.mock import Mock
+        from telemetry_manager.interfaces import TraceExporterFactory, MetricExporterFactory
+        
+        trace_factory = Mock(spec=TraceExporterFactory)
+        metric_factory = Mock(spec=MetricExporterFactory)
+        
+        manager.register_trace_exporter_factory(trace_factory)
+        manager.register_metric_exporter_factory(metric_factory)
+        
+        assert trace_factory in manager.exporter_registry.trace_factories
+        assert metric_factory in manager.exporter_registry.metric_factories
 
 
 if __name__ == "__main__":

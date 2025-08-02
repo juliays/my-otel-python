@@ -16,9 +16,12 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.instrumentation.logging import LoggingInstrumentor
 from opentelemetry.trace import Span, Link
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+import structlog
 
 from .exporters import ExporterConfig, ExporterType
 from .utils import get_trace_id, get_span_id, create_span_link
+from .exporter_factories import ExporterFactoryRegistry
+from .structured_logging import configure_structured_logging
 
 
 class TelemetryManager:
@@ -34,7 +37,9 @@ class TelemetryManager:
         service_name: str,
         service_version: str = "1.0.0",
         service_namespace: Optional[str] = None,
-        resource_attributes: Optional[Dict[str, Any]] = None
+        resource_attributes: Optional[Dict[str, Any]] = None,
+        custom_tags: Optional[Dict[str, Any]] = None,
+        enable_structured_logging: bool = True
     ):
         """
         Initialize the TelemetryManager.
@@ -44,10 +49,14 @@ class TelemetryManager:
             service_version: Version of the service
             service_namespace: Namespace of the service
             resource_attributes: Additional resource attributes
+            custom_tags: Custom tags to add to all telemetry
+            enable_structured_logging: Whether to enable structured logging with structlog
         """
         self.service_name = service_name
         self.service_version = service_version
         self.service_namespace = service_namespace
+        self.custom_tags = custom_tags or {}
+        self.enable_structured_logging = enable_structured_logging
         
         self.resource_attributes = {
             "service.name": service_name,
@@ -59,6 +68,9 @@ class TelemetryManager:
             
         if resource_attributes:
             self.resource_attributes.update(resource_attributes)
+        
+        if self.custom_tags:
+            self.resource_attributes.update(self.custom_tags)
         
         self.resource = Resource.create(self.resource_attributes)
         
@@ -73,6 +85,11 @@ class TelemetryManager:
         self.logger = logging.getLogger(service_name)
         
         self.propagator = TraceContextTextMapPropagator()
+        
+        self.exporter_registry = ExporterFactoryRegistry()
+        
+        if self.enable_structured_logging:
+            configure_structured_logging(self.custom_tags)
     
     def configure_exporters(self, configs: List[ExporterConfig]) -> None:
         """
@@ -89,13 +106,13 @@ class TelemetryManager:
             metric_readers = []
             
         for config in configs:
-            trace_exporter = self._create_trace_exporter(config)
+            trace_exporter = self.exporter_registry.create_trace_exporter(config)
             if trace_exporter:
                 processor = BatchSpanProcessor(trace_exporter)
                 self.tracer_provider.add_span_processor(processor)
                 self.span_processors.append(processor)
             
-            metric_exporter = self._create_metric_exporter(config)
+            metric_exporter = self.exporter_registry.create_metric_exporter(config)
             if metric_exporter:
                 reader = PeriodicExportingMetricReader(
                     exporter=metric_exporter,
@@ -114,167 +131,40 @@ class TelemetryManager:
             self.meter_provider = MeterProvider(resource=self.resource)
             metrics.set_meter_provider(self.meter_provider)
     
-    def _create_trace_exporter(self, config: ExporterConfig):
-        """Create a trace exporter based on configuration."""
-        if config.exporter_type == ExporterType.CONSOLE:
-            return ConsoleSpanExporter()
-        
-        elif config.exporter_type == ExporterType.APP_INSIGHTS:
-            try:
-                from azure.monitor.opentelemetry.exporter import AzureMonitorTraceExporter
-                
-                if config.connection_string:
-                    return AzureMonitorTraceExporter(
-                        connection_string=config.connection_string
-                    )
-                elif config.instrumentation_key:
-                    return AzureMonitorTraceExporter(
-                        instrumentation_key=config.instrumentation_key
-                    )
-            except ImportError:
-                self.logger.warning(
-                    "Azure Monitor exporter not available. Install azure-monitor-opentelemetry-exporter"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.DATADOG:
-            try:
-                from opentelemetry.exporter.datadog import DatadogExporter
-                
-                return DatadogExporter(
-                    agent_url=f"https://trace-agent.{config.site or 'datadoghq.com'}",
-                    service=config.service or self.service_name,
-                    env=config.env,
-                    version=config.version,
-                    tags={
-                        "dd.api_key": config.api_key
-                    }
-                )
-            except ImportError:
-                self.logger.warning(
-                    "Datadog exporter not available. Install with: pip install opentelemetry-manager[datadog]"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.OTLP_HTTP:
-            try:
-                from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-                
-                return OTLPSpanExporter(
-                    endpoint=config.endpoint,
-                    headers=config.headers,
-                    timeout=config.timeout
-                )
-            except ImportError:
-                self.logger.warning(
-                    "OTLP HTTP exporter not available. Install opentelemetry-exporter-otlp-proto-http"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.OTLP_GRPC:
-            try:
-                from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
-                
-                return OTLPSpanExporter(
-                    endpoint=config.endpoint,
-                    headers=config.headers,
-                    timeout=config.timeout
-                )
-            except ImportError:
-                self.logger.warning(
-                    "OTLP gRPC exporter not available. Install opentelemetry-exporter-otlp-proto-grpc"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.JAEGER:
-            try:
-                from opentelemetry.exporter.jaeger.thrift import JaegerExporter
-                
-                return JaegerExporter(
-                    agent_host_name=config.endpoint or "localhost",
-                    agent_port=14268
-                )
-            except ImportError:
-                self.logger.warning(
-                    "Jaeger exporter not available. Install opentelemetry-exporter-jaeger"
-                )
-                return None
-        
-        return None
+    def register_trace_exporter_factory(self, factory):
+        """Register a custom trace exporter factory."""
+        self.exporter_registry.register_trace_factory(factory)
     
-    def _create_metric_exporter(self, config: ExporterConfig):
-        """Create a metric exporter based on configuration."""
-        if config.exporter_type == ExporterType.CONSOLE:
-            return ConsoleMetricExporter()
-        
-        elif config.exporter_type == ExporterType.APP_INSIGHTS:
-            try:
-                from azure.monitor.opentelemetry.exporter import AzureMonitorMetricExporter
-                
-                if config.connection_string:
-                    return AzureMonitorMetricExporter(
-                        connection_string=config.connection_string
-                    )
-                elif config.instrumentation_key:
-                    return AzureMonitorMetricExporter(
-                        instrumentation_key=config.instrumentation_key
-                    )
-            except ImportError:
-                self.logger.warning(
-                    "Azure Monitor metric exporter not available"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.OTLP_HTTP:
-            try:
-                from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-                
-                return OTLPMetricExporter(
-                    endpoint=config.endpoint,
-                    headers=config.headers,
-                    timeout=config.timeout
-                )
-            except ImportError:
-                self.logger.warning(
-                    "OTLP HTTP metric exporter not available"
-                )
-                return None
-        
-        elif config.exporter_type == ExporterType.OTLP_GRPC:
-            try:
-                from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-                
-                return OTLPMetricExporter(
-                    endpoint=config.endpoint,
-                    headers=config.headers,
-                    timeout=config.timeout
-                )
-            except ImportError:
-                self.logger.warning(
-                    "OTLP gRPC metric exporter not available"
-                )
-                return None
-        
-        return None
+    def register_metric_exporter_factory(self, factory):
+        """Register a custom metric exporter factory."""
+        self.exporter_registry.register_metric_factory(factory)
     
-    def get_logger(self, name: Optional[str] = None) -> logging.Logger:
+    def get_logger(self, name: Optional[str] = None, tags: Optional[Dict[str, Any]] = None):
         """
         Get a logger instance with OpenTelemetry integration.
         
         Args:
             name: Logger name (defaults to service name)
+            tags: Additional tags to include in logs
             
         Returns:
             Configured logger instance
         """
         logger_name = name or self.service_name
-        logger = logging.getLogger(logger_name)
         
         if not self.logging_instrumentor:
             self.logging_instrumentor = LoggingInstrumentor()
             self.logging_instrumentor.instrument(set_logging_format=True)
         
-        return logger
+        if self.enable_structured_logging:
+            logger = structlog.get_logger(logger_name)
+            if tags:
+                logger = logger.bind(**tags)
+            if self.custom_tags:
+                logger = logger.bind(**self.custom_tags)
+            return logger
+        else:
+            return logging.getLogger(logger_name)
     
     def get_tracer(self, name: Optional[str] = None, version: Optional[str] = None):
         """
@@ -292,21 +182,98 @@ class TelemetryManager:
         
         return trace.get_tracer(tracer_name, tracer_version)
     
-    def get_meter(self, name: Optional[str] = None, version: Optional[str] = None):
+    def get_meter(self, name: Optional[str] = None, version: Optional[str] = None, tags: Optional[Dict[str, Any]] = None):
         """
         Get a meter instance.
         
         Args:
             name: Meter name (defaults to service name)
             version: Meter version (defaults to service version)
+            tags: Additional tags to include in metrics
             
         Returns:
-            Meter instance
+            Meter instance with custom tags support
         """
         meter_name = name or self.service_name
         meter_version = version or self.service_version
         
-        return metrics.get_meter(meter_name, meter_version)
+        meter = metrics.get_meter(meter_name, meter_version)
+        
+        if tags or self.custom_tags:
+            combined_tags = {}
+            if self.custom_tags:
+                combined_tags.update(self.custom_tags)
+            if tags:
+                combined_tags.update(tags)
+            
+            class TaggedMeter:
+                def __init__(self, meter, default_tags):
+                    self._meter = meter
+                    self._default_tags = default_tags
+                
+                def create_counter(self, name, description=None, unit=None):
+                    counter = self._meter.create_counter(
+                        name=name, 
+                        description=description or "", 
+                        unit=unit or ""
+                    )
+                    
+                    class TaggedCounter:
+                        def __init__(self, counter, default_tags):
+                            self._counter = counter
+                            self._default_tags = default_tags
+                        
+                        def add(self, amount, attributes=None):
+                            combined_attrs = dict(self._default_tags)
+                            if attributes:
+                                combined_attrs.update(attributes)
+                            self._counter.add(amount, combined_attrs)
+                    
+                    return TaggedCounter(counter, self._default_tags)
+                
+                def create_histogram(self, name, description=None, unit=None):
+                    histogram = self._meter.create_histogram(
+                        name=name, 
+                        description=description or "", 
+                        unit=unit or ""
+                    )
+                    
+                    class TaggedHistogram:
+                        def __init__(self, histogram, default_tags):
+                            self._histogram = histogram
+                            self._default_tags = default_tags
+                        
+                        def record(self, amount, attributes=None):
+                            combined_attrs = dict(self._default_tags)
+                            if attributes:
+                                combined_attrs.update(attributes)
+                            self._histogram.record(amount, combined_attrs)
+                    
+                    return TaggedHistogram(histogram, self._default_tags)
+                
+                def create_gauge(self, name, description=None, unit=None):
+                    gauge = self._meter.create_gauge(
+                        name=name, 
+                        description=description or "", 
+                        unit=unit or ""
+                    )
+                    
+                    class TaggedGauge:
+                        def __init__(self, gauge, default_tags):
+                            self._gauge = gauge
+                            self._default_tags = default_tags
+                        
+                        def set(self, amount, attributes=None):
+                            combined_attrs = dict(self._default_tags)
+                            if attributes:
+                                combined_attrs.update(attributes)
+                            self._gauge.set(amount, combined_attrs)
+                    
+                    return TaggedGauge(gauge, self._default_tags)
+            
+            return TaggedMeter(meter, combined_tags)
+        
+        return meter
     
     @contextmanager
     def start_span(
@@ -314,7 +281,8 @@ class TelemetryManager:
         name: str,
         attributes: Optional[Dict[str, Any]] = None,
         links: Optional[List[Link]] = None,
-        tracer_name: Optional[str] = None
+        tracer_name: Optional[str] = None,
+        tags: Optional[Dict[str, Any]] = None
     ) -> ContextManager[Span]:
         """
         Start a new span as a context manager.
@@ -324,15 +292,24 @@ class TelemetryManager:
             attributes: Span attributes
             links: Span links for distributed tracing
             tracer_name: Custom tracer name
+            tags: Additional tags to include in span
             
         Yields:
             Span instance
         """
         tracer = self.get_tracer(tracer_name)
         
+        combined_attributes = {}
+        if self.custom_tags:
+            combined_attributes.update(self.custom_tags)
+        if attributes:
+            combined_attributes.update(attributes)
+        if tags:
+            combined_attributes.update(tags)
+        
         with tracer.start_as_current_span(
             name=name,
-            attributes=attributes,
+            attributes=combined_attributes if combined_attributes else None,
             links=links
         ) as span:
             yield span
