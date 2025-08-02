@@ -1,0 +1,61 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opentelemetry-manager"
+version = "0.1.0"
+description = "A Python library providing a TelemetryManager class for OpenTelemetry with configurable exporters"
+authors = [{name = "Devin AI", email = "devin-ai-integration@users.noreply.github.com"}]
+license = {text = "MIT"}
+readme = "README.md"
+requires-python = ">=3.8"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "opentelemetry-api>=1.20.0",
+    "opentelemetry-sdk>=1.20.0",
+    "opentelemetry-instrumentation>=0.45b0",
+    "opentelemetry-instrumentation-logging>=0.45b0",
+    "requests>=2.25.0",
+    "structlog>=23.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/devin-ai/opentelemetry-manager"
+Repository = "https://github.com/devin-ai/opentelemetry-manager"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["telemetry_manager*"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0.0",
+    "pytest-cov>=4.0.0",
+    "black>=22.0.0",
+    "flake8>=5.0.0",
+    "mypy>=1.0.0",
+]
+exporters = [
+    "opentelemetry-exporter-otlp>=1.20.0",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.20.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.20.0",
+    "azure-monitor-opentelemetry-exporter>=1.0.0b21",
+]
+datadog = [
+    "opentelemetry-exporter-datadog>=0.30b0",
+]
+jaeger = [
+    "opentelemetry-exporter-jaeger>=1.20.0",
+]
